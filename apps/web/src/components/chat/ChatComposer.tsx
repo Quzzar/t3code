@@ -2126,7 +2126,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const addComposerAttachmentsRef = useRef<
     ((files: File[], options?: { skipImageInlineChip?: boolean }) => Promise<boolean>) | null
   >(null);
-  const voiceScreenCaptureSupported = isVoiceScreenCaptureSupported();
+  const voiceScreenCaptureButtonEnabled = useClientSettings(
+    (settings) => settings.speechScreenCaptureButton,
+  );
+  const voiceScreenCaptureSupported =
+    voiceScreenCaptureButtonEnabled && isVoiceScreenCaptureSupported();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local indicator state when returning to a thread with an active global screen capture
   useEffect(() => {

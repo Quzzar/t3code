@@ -1686,6 +1686,19 @@ export function VoiceSettingsPanel() {
           />
         ) : null}
         <SettingsRow
+          title={gt`Voice + screen capture button`}
+          description={gt`Show the screen-capture dictation button next to the microphone in the composer.`}
+          control={
+            <Switch
+              aria-label={gt`Voice + screen capture button`}
+              checked={settings.speechScreenCaptureButton}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ speechScreenCaptureButton: checked })
+              }
+            />
+          }
+        />
+        <SettingsRow
           {...setting("speech-silence-filtering")}
           title={gt`Silence filtering`}
           description={
