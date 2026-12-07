@@ -10,16 +10,36 @@ const MIN_CURSOR_GAP_MS = 2_500;
 const MIN_TRIGGER_GAP_MS = 1_400;
 const PERIODIC_GAP_MS = 8_000;
 const MAX_KEYFRAMES = 16;
+const MAX_CANDIDATE_KEYFRAMES = 80;
+const MAJOR_SCENE_DIFF_THRESHOLD = 0.06;
 
 const VISUAL_CUE_PATTERN =
   /\b(this|here|that|look|see|click|clicked|clicking|highlight|highlighted|highlighting|button|icon|screen|right there|shows|showing|top|bottom|left|right|above|below|window|tab|page)\b/i;
+
+export type KeyframeTrigger =
+  | "start"
+  | "spoken_cue"
+  | "scene_change"
+  | "click"
+  | "cursor_move"
+  | "periodic"
+  | "final";
 
 export type CapturedScreenKeyframe = {
   readonly elapsedSeconds: number;
   readonly filename: string;
   readonly file: File;
-  readonly priority: boolean;
+  readonly fingerprint: Uint8Array;
+  readonly importance: number;
+  readonly trigger: KeyframeTrigger;
 };
+
+export interface HighlightKeyframeCandidate {
+  readonly elapsedSeconds: number;
+  readonly fingerprint: Uint8Array;
+  readonly importance: number;
+  readonly trigger: KeyframeTrigger;
+}
 
 export type TranscriptProgressPoint = {
   readonly elapsedSeconds: number;
@@ -211,6 +231,96 @@ function fingerprintDiff(a: Uint8Array, b: Uint8Array): number {
   return total / (len * 255);
 }
 
+export function scoreKeyframeCandidate(trigger: KeyframeTrigger, diffFromPrev: number): number {
+  const clampedDiff = Math.max(0, Math.min(1, diffFromPrev));
+  switch (trigger) {
+    case "start":
+      return 6.0;
+    case "spoken_cue":
+      return 3.8 + Math.min(2.5, clampedDiff * 18);
+    case "scene_change":
+      return clampedDiff >= MAJOR_SCENE_DIFF_THRESHOLD
+        ? 3.2 + Math.min(3.0, clampedDiff * 20)
+        : 1.6 + Math.min(2.5, clampedDiff * 20);
+    case "click":
+      return 1.5 + Math.min(3.0, clampedDiff * 20);
+    case "cursor_move":
+      return 0.9 + Math.min(1.5, clampedDiff * 15);
+    case "final":
+      return clampedDiff >= SCREEN_DIFF_THRESHOLD ? 2.0 + Math.min(2.0, clampedDiff * 15) : 0.4;
+    case "periodic":
+    default:
+      return 0.25 + Math.min(1.0, clampedDiff * 15);
+  }
+}
+
+/**
+ * Selects up to `maxKeyframes` highlights across the full recording timeline by balancing
+ * frame importance (spoken cues, visual scene changes, clicks), visual novelty relative to
+ * neighboring surviving frames, and temporal spread. This prevents clusters of late clicks
+ * on an unchanged screen from evicting earlier highlights.
+ */
+export function selectHighlightKeyframes<T extends HighlightKeyframeCandidate>(
+  candidates: readonly T[],
+  maxKeyframes: number = MAX_KEYFRAMES,
+): T[] {
+  if (candidates.length <= maxKeyframes) {
+    return [...candidates];
+  }
+  if (maxKeyframes <= 0) {
+    return [];
+  }
+  if (maxKeyframes === 1) {
+    return [candidates[0]!];
+  }
+
+  const selected = [...candidates];
+  const firstTs = selected[0]!.elapsedSeconds;
+  const lastTs = selected[selected.length - 1]!.elapsedSeconds;
+  const totalDuration = Math.max(1, lastTs - firstTs);
+  const idealGap = totalDuration / maxKeyframes;
+
+  while (selected.length > maxKeyframes) {
+    let worstIdx = 1;
+    let worstScore = Number.POSITIVE_INFINITY;
+
+    // Index 0 is always anchored as the opening context frame.
+    for (let i = 1; i < selected.length; i++) {
+      const current = selected[i]!;
+      const prev = selected[i - 1]!;
+      const next = i < selected.length - 1 ? selected[i + 1]! : null;
+
+      const diffPrev = fingerprintDiff(current.fingerprint, prev.fingerprint);
+      const diffNext = next ? fingerprintDiff(current.fingerprint, next.fingerprint) : diffPrev;
+      const minNeighborDiff = Math.min(diffPrev, diffNext);
+      const visualNovelty = Math.min(1, minNeighborDiff / 0.08);
+
+      const gapPrev = Math.max(0, current.elapsedSeconds - prev.elapsedSeconds);
+      const gapNext = next ? Math.max(0, next.elapsedSeconds - current.elapsedSeconds) : gapPrev;
+      const minGap = Math.min(gapPrev, gapNext);
+      const temporalSpread = Math.min(1.5, minGap / Math.max(1, idealGap));
+
+      // Keep the very last frame only if it brings meaningful visual novelty.
+      const endAnchorBonus = !next && minNeighborDiff >= SCREEN_DIFF_THRESHOLD ? 0.6 : 0;
+
+      const keepScore =
+        current.importance * (0.45 + 0.55 * visualNovelty) +
+        visualNovelty * 2.2 +
+        temporalSpread * 1.4 +
+        endAnchorBonus;
+
+      if (keepScore < worstScore) {
+        worstScore = keepScore;
+        worstIdx = i;
+      }
+    }
+
+    selected.splice(worstIdx, 1);
+  }
+
+  return selected;
+}
+
 async function renderAnnotatedKeyframe(
   bitmap: ImageBitmap,
   elapsedSeconds: number,
@@ -341,9 +451,9 @@ export class VoiceScreenCaptureSession {
 
     this.running = true;
     this.attachInteractionListeners();
-    void this.sampleOnce({ force: true, priority: true });
+    void this.sampleOnce({ force: true, trigger: "start" });
     this.timer = window.setInterval(() => {
-      void this.sampleOnce({ force: false, priority: false });
+      void this.sampleOnce({ force: false });
     }, SAMPLE_INTERVAL_MS);
     return true;
   }
@@ -364,17 +474,17 @@ export class VoiceScreenCaptureSession {
       this.transcriptProgress.push({ elapsedSeconds, wordCount });
     }
     if (hasSpokenVisualCue(added)) {
-      this.triggerMoment();
+      this.triggerMoment("spoken_cue");
     }
   }
 
-  /** Immediately captures a priority keyframe (throttled) for clicks, selections, or spoken cues. */
-  triggerMoment(): void {
+  /** Immediately captures a candidate keyframe (throttled) for clicks, selections, or spoken cues. */
+  triggerMoment(trigger: "click" | "spoken_cue" = "click"): void {
     if (!this.running) return;
     const now = Date.now();
     if (now - this.lastTriggerAt < MIN_TRIGGER_GAP_MS) return;
     this.lastTriggerAt = now;
-    void this.sampleOnce({ force: true, priority: true });
+    void this.sampleOnce({ force: true, trigger });
   }
 
   async stop(): Promise<VoiceScreenCaptureResult> {
@@ -384,14 +494,16 @@ export class VoiceScreenCaptureSession {
     }
     this.detachInteractionListeners();
     if (this.running) {
-      await this.sampleOnce({ force: false, priority: false, isFinal: true });
+      await this.sampleOnce({ force: false, trigger: "final", isFinal: true });
     }
     this.running = false;
     this.releaseDisplayStream();
     const durationSeconds = Math.max(0, (Date.now() - this.startedAt) / 1_000);
-    const files = this.keyframes.map((frame) => frame.file);
-    const timestampsSeconds = this.keyframes.map((frame) => frame.elapsedSeconds);
-    const filenames = this.keyframes.map((frame) => frame.filename);
+    const selected = selectHighlightKeyframes(this.keyframes, MAX_KEYFRAMES);
+    this.keyframes = selected;
+    const files = selected.map((frame) => frame.file);
+    const timestampsSeconds = selected.map((frame) => frame.elapsedSeconds);
+    const filenames = selected.map((frame) => frame.filename);
     return {
       files,
       timestampsSeconds,
@@ -474,10 +586,10 @@ export class VoiceScreenCaptureSession {
 
   private async sampleOnce(options: {
     force: boolean;
-    priority: boolean;
+    trigger?: KeyframeTrigger;
     isFinal?: boolean;
   }): Promise<void> {
-    const { force, priority, isFinal = false } = options;
+    const { force, trigger: explicitTrigger, isFinal = false } = options;
     if ((!this.running && !isFinal) || this.sampling || !this.fpCtx) return;
     this.sampling = true;
     let sample: RawSample | null = null;
@@ -494,14 +606,26 @@ export class VoiceScreenCaptureSession {
           ? Math.hypot(sample.cursorX - this.lastCursor.x, sample.cursorY - this.lastCursor.y)
           : 0;
 
+      const isVisualChange =
+        diff >= SCREEN_DIFF_THRESHOLD && (isFinal || sinceLastMs >= MIN_CHANGE_GAP_MS);
+      const isCursorMove = cursorDist >= CURSOR_MOVE_THRESHOLD && sinceLastMs >= MIN_CURSOR_GAP_MS;
+      const isPeriodic = sinceLastMs >= PERIODIC_GAP_MS;
+
       const shouldKeep =
-        force ||
-        this.keyframes.length === 0 ||
-        (diff >= SCREEN_DIFF_THRESHOLD && (isFinal || sinceLastMs >= MIN_CHANGE_GAP_MS)) ||
-        (cursorDist >= CURSOR_MOVE_THRESHOLD && sinceLastMs >= MIN_CURSOR_GAP_MS) ||
-        sinceLastMs >= PERIODIC_GAP_MS;
+        force || this.keyframes.length === 0 || isVisualChange || isCursorMove || isPeriodic;
 
       if (!shouldKeep) return;
+
+      const resolvedTrigger: KeyframeTrigger =
+        explicitTrigger ??
+        (this.keyframes.length === 0
+          ? "start"
+          : isVisualChange
+            ? "scene_change"
+            : isCursorMove
+              ? "cursor_move"
+              : "periodic");
+      const importance = scoreKeyframeCandidate(resolvedTrigger, diff);
 
       // Avoid duplicate filename if two triggers land in the exact same second.
       const lastFrame = this.keyframes[this.keyframes.length - 1];
@@ -521,29 +645,31 @@ export class VoiceScreenCaptureSession {
         this.lastCursor = { x: sample.cursorX, y: sample.cursorY };
       }
 
-      // If a forced trigger lands on the same second as the previous frame, replace it with the fresher capture.
+      // If a forced trigger lands on the same second as the previous frame, replace it with the fresher capture
+      // while preserving the stronger importance score.
       if (lastFrame && lastFrame.elapsedSeconds === elapsedSeconds) {
+        const keepStrongerTrigger = importance >= lastFrame.importance;
         this.keyframes[this.keyframes.length - 1] = {
           elapsedSeconds,
           filename: rendered.filename,
           file: rendered.file,
-          priority: priority || lastFrame.priority,
+          fingerprint: fp,
+          importance: Math.max(importance, lastFrame.importance),
+          trigger: keepStrongerTrigger ? resolvedTrigger : lastFrame.trigger,
         };
       } else {
         this.keyframes.push({
           elapsedSeconds,
           filename: rendered.filename,
           file: rendered.file,
-          priority,
+          fingerprint: fp,
+          importance,
+          trigger: resolvedTrigger,
         });
       }
 
-      if (this.keyframes.length > MAX_KEYFRAMES) {
-        // Evict the oldest non-priority interior frame first; fall back to oldest interior frame.
-        const nonPriorityIdx = this.keyframes.findIndex(
-          (frame, idx) => idx > 0 && idx < this.keyframes.length - 1 && !frame.priority,
-        );
-        this.keyframes.splice(nonPriorityIdx !== -1 ? nonPriorityIdx : 1, 1);
+      if (this.keyframes.length > MAX_CANDIDATE_KEYFRAMES) {
+        this.keyframes = selectHighlightKeyframes(this.keyframes, MAX_CANDIDATE_KEYFRAMES);
       }
     } finally {
       sample?.bitmap.close();
