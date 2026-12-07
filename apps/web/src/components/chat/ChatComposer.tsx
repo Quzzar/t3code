@@ -170,8 +170,15 @@ import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmiss
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
 import {
   alignTranscriptWithKeyframes,
+  consumeGlobalVoiceScreenCapture,
+  discardGlobalVoiceScreenCapture,
+  hasActiveGlobalVoiceScreenCapture,
   isVoiceScreenCaptureSupported,
-  VoiceScreenCaptureSession,
+  peekGlobalVoiceScreenCaptureResult,
+  prependVoiceToTextTag,
+  recordGlobalVoiceTranscriptPreview,
+  startGlobalVoiceScreenCapture,
+  stopGlobalVoiceScreenCapture,
   type VoiceScreenCaptureResult,
 } from "../../speech/voiceScreenCapture";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
@@ -2112,31 +2119,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
-  const [voiceScreenCaptureActive, setVoiceScreenCaptureActive] = useState(false);
-  const voiceScreenCaptureSessionRef = useRef<VoiceScreenCaptureSession | null>(null);
-  const pendingScreenCaptureResultRef = useRef<VoiceScreenCaptureResult | null>(null);
-  const pendingScreenCaptureStopRef = useRef<Promise<VoiceScreenCaptureResult> | null>(null);
+  const voiceOwnerKey = questionAttachmentTarget ?? composerDraftTargetKey;
+  const [voiceScreenCaptureActive, setVoiceScreenCaptureActive] = useState(() =>
+    hasActiveGlobalVoiceScreenCapture(voiceOwnerKey),
+  );
   const addComposerAttachmentsRef = useRef<((files: File[]) => Promise<boolean>) | null>(null);
   const voiceScreenCaptureSupported = isVoiceScreenCaptureSupported();
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local indicator state when returning to a thread with an active global screen capture
+  useEffect(() => {
+    setVoiceScreenCaptureActive(hasActiveGlobalVoiceScreenCapture(voiceOwnerKey));
+  }, [voiceOwnerKey]);
+
   const stopVoiceScreenCapture = useStableCallback(() => {
-    const active = voiceScreenCaptureSessionRef.current;
-    if (!active) return pendingScreenCaptureStopRef.current;
-    voiceScreenCaptureSessionRef.current = null;
     setVoiceScreenCaptureActive(false);
-    const stopping = active.stop().then((result) => {
-      pendingScreenCaptureResultRef.current = result.files.length > 0 ? result : null;
-      return result;
-    });
-    pendingScreenCaptureStopRef.current = stopping;
-    return stopping;
+    return stopGlobalVoiceScreenCapture(voiceOwnerKey);
   });
 
   const discardVoiceScreenCapture = useStableCallback(() => {
-    voiceScreenCaptureSessionRef.current?.discard();
-    voiceScreenCaptureSessionRef.current = null;
-    pendingScreenCaptureResultRef.current = null;
-    pendingScreenCaptureStopRef.current = null;
+    discardGlobalVoiceScreenCapture(voiceOwnerKey);
     setVoiceScreenCaptureActive(false);
   });
 
@@ -2144,7 +2145,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     projectId: activeProjectId,
     projectName,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
+    ownerKey: voiceOwnerKey,
     disabled: dictationDisabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
@@ -2155,7 +2156,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text);
+            if (live !== null) setComposerDraftPrompt(live, prependVoiceToTextTag(text));
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: () =>
@@ -2180,11 +2181,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       };
     },
     commitDraft: (text, selection) => {
+      const owner = voiceOwnerKey;
       const commitWithCapture = (capture: VoiceScreenCaptureResult | null) => {
         const finalText =
           capture && capture.files.length > 0 && !text.includes(capture.summaryNote)
             ? alignTranscriptWithKeyframes(text, capture)
-            : text;
+            : prependVoiceToTextTag(text);
         const snapshot = readComposerSnapshot();
         const applied = applyPromptReplacement(0, snapshot.value.length, finalText, {
           expectedText: snapshot.value,
@@ -2199,18 +2201,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         setComposerCursor(cursor);
         window.requestAnimationFrame(() => composerEditorRef.current?.focusAt(cursor));
         if (capture && capture.files.length > 0) {
-          pendingScreenCaptureResultRef.current = null;
-          pendingScreenCaptureStopRef.current = null;
+          consumeGlobalVoiceScreenCapture(owner);
           void addComposerAttachmentsRef.current?.(capture.files);
         }
       };
 
-      const ready = pendingScreenCaptureResultRef.current;
+      const ready = peekGlobalVoiceScreenCaptureResult(owner);
       if (ready) {
         commitWithCapture(ready);
         return;
       }
-      const inflight = pendingScreenCaptureStopRef.current ?? stopVoiceScreenCapture();
+      const inflight = stopGlobalVoiceScreenCapture(owner);
       if (inflight) {
         void inflight.then((result) =>
           commitWithCapture(result.files.length > 0 ? result : null),
@@ -2223,13 +2224,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const startVoiceWithCapture = useStableCallback(async () => {
     if (dictationDisabled) return;
-    discardVoiceScreenCapture();
-    const session = new VoiceScreenCaptureSession();
-    voiceScreenCaptureSessionRef.current = session;
     setVoiceScreenCaptureActive(true);
-    const started = await session.start();
+    const started = await startGlobalVoiceScreenCapture(voiceOwnerKey);
     if (!started) {
-      discardVoiceScreenCapture();
+      setVoiceScreenCaptureActive(false);
       return;
     }
     await speechInput.start();
@@ -2240,25 +2238,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     speechInput.cancel();
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops screen capture as soon as voice recording enters transcription, and cleans up on idle/unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops screen capture when voice enters transcription, without discarding on thread switch/unmount
   useEffect(() => {
     if (speechInput.state.phase === "transcribing") {
       void stopVoiceScreenCapture();
-    } else if (speechInput.state.phase === "idle" && voiceScreenCaptureSessionRef.current) {
+    } else if (
+      speechInput.state.phase === "idle" &&
+      hasActiveGlobalVoiceScreenCapture(voiceOwnerKey)
+    ) {
       discardVoiceScreenCapture();
     }
-  }, [speechInput.state.phase, stopVoiceScreenCapture, discardVoiceScreenCapture]);
+  }, [speechInput.state.phase, voiceOwnerKey, stopVoiceScreenCapture, discardVoiceScreenCapture]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks live transcript timestamps and triggers immediate keyframes on spoken visual cues
   useEffect(() => {
-    const session = voiceScreenCaptureSessionRef.current;
-    if (!session || speechInput.state.phase !== "recording" || !speechInput.preview) return;
+    if (speechInput.state.phase !== "recording" || !speechInput.preview) return;
     const combined = `${speechInput.preview.committed} ${speechInput.preview.tentative}`.trim();
-    if (combined) session.recordTranscriptPreview(combined);
-  }, [speechInput.state.phase, speechInput.preview]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures screen capture streams are released if the composer unmounts mid-recording
-  useEffect(() => () => discardVoiceScreenCapture(), [discardVoiceScreenCapture]);
+    if (combined) recordGlobalVoiceTranscriptPreview(voiceOwnerKey, combined);
+  }, [speechInput.state.phase, speechInput.preview, voiceOwnerKey]);
   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
   // A compact footer gives the dictation capsule the whole row beside the send button.
   const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";

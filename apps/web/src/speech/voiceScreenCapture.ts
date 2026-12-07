@@ -160,7 +160,13 @@ export function alignTranscriptWithKeyframes(
     return `[${ts} · ${filename}] ${sentences.join(" ")}`;
   });
 
-  return `${lines.join("\n")}\n\n${capture.summaryNote}`;
+  return `[Voice-to-text]\n${lines.join("\n")}\n\n${capture.summaryNote}`;
+}
+
+export function prependVoiceToTextTag(text: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed || trimmed.startsWith("[Voice-to-text]")) return text;
+  return `[Voice-to-text] ${text}`;
 }
 
 export function isVoiceScreenCaptureSupported(): boolean {
@@ -544,4 +550,81 @@ export class VoiceScreenCaptureSession {
       this.sampling = false;
     }
   }
+}
+
+type GlobalScreenCaptureEntry = {
+  session: VoiceScreenCaptureSession | null;
+  stopping: Promise<VoiceScreenCaptureResult> | null;
+  result: VoiceScreenCaptureResult | null;
+};
+
+const globalCaptures = new Map<string, GlobalScreenCaptureEntry>();
+
+function getOrCreateEntry(ownerKey: string): GlobalScreenCaptureEntry {
+  let entry = globalCaptures.get(ownerKey);
+  if (!entry) {
+    entry = { session: null, stopping: null, result: null };
+    globalCaptures.set(ownerKey, entry);
+  }
+  return entry;
+}
+
+export async function startGlobalVoiceScreenCapture(ownerKey: string): Promise<boolean> {
+  discardGlobalVoiceScreenCapture(ownerKey);
+  const entry = getOrCreateEntry(ownerKey);
+  const session = new VoiceScreenCaptureSession();
+  entry.session = session;
+  const started = await session.start();
+  if (!started) {
+    discardGlobalVoiceScreenCapture(ownerKey);
+    return false;
+  }
+  return true;
+}
+
+export function stopGlobalVoiceScreenCapture(
+  ownerKey: string,
+): Promise<VoiceScreenCaptureResult> | null {
+  const entry = globalCaptures.get(ownerKey);
+  if (!entry) return null;
+  if (entry.session) {
+    const active = entry.session;
+    entry.session = null;
+    const stopping = active.stop().then((result) => {
+      entry.result = result.files.length > 0 ? result : null;
+      return result;
+    });
+    entry.stopping = stopping;
+    return stopping;
+  }
+  return entry.stopping;
+}
+
+export function discardGlobalVoiceScreenCapture(ownerKey: string): void {
+  const entry = globalCaptures.get(ownerKey);
+  if (!entry) return;
+  entry.session?.discard();
+  globalCaptures.delete(ownerKey);
+}
+
+export function recordGlobalVoiceTranscriptPreview(ownerKey: string, previewText: string): void {
+  globalCaptures.get(ownerKey)?.session?.recordTranscriptPreview(previewText);
+}
+
+export function peekGlobalVoiceScreenCaptureResult(
+  ownerKey: string,
+): VoiceScreenCaptureResult | null {
+  return globalCaptures.get(ownerKey)?.result ?? null;
+}
+
+export function consumeGlobalVoiceScreenCapture(ownerKey: string): void {
+  const entry = globalCaptures.get(ownerKey);
+  if (!entry) return;
+  entry.result = null;
+  entry.stopping = null;
+  if (!entry.session) globalCaptures.delete(ownerKey);
+}
+
+export function hasActiveGlobalVoiceScreenCapture(ownerKey: string): boolean {
+  return Boolean(globalCaptures.get(ownerKey)?.session);
 }
