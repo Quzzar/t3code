@@ -2123,7 +2123,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [voiceScreenCaptureActive, setVoiceScreenCaptureActive] = useState(() =>
     hasActiveGlobalVoiceScreenCapture(voiceOwnerKey),
   );
-  const addComposerAttachmentsRef = useRef<((files: File[]) => Promise<boolean>) | null>(null);
+  const addComposerAttachmentsRef = useRef<
+    ((files: File[], options?: { skipImageInlineChip?: boolean }) => Promise<boolean>) | null
+  >(null);
   const voiceScreenCaptureSupported = isVoiceScreenCaptureSupported();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local indicator state when returning to a thread with an active global screen capture
@@ -2202,7 +2204,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         window.requestAnimationFrame(() => composerEditorRef.current?.focusAt(cursor));
         if (capture && capture.files.length > 0) {
           consumeGlobalVoiceScreenCapture(owner);
-          void addComposerAttachmentsRef.current?.(capture.files);
+          void addComposerAttachmentsRef.current?.(capture.files, { skipImageInlineChip: true });
         }
       };
 
