@@ -17,6 +17,7 @@ type SpeechActions = {
   available: boolean;
   state: VoiceInputState;
   start(): Promise<void>;
+  startWithCapture?: (() => Promise<void>) | undefined;
   stop(): Promise<void>;
   cancel(): void;
 };
@@ -154,7 +155,9 @@ export function useDictationShortcut(input: ShortcutInput) {
       const { keybindings, terminalOpen, modelPickerOpen, disabled } = current.current;
       const previewFocus = current.current.previewFocus ?? false;
       const command = resolveShortcutCommand(event, keybindings, {
-        matchCommand: (candidate) => candidate === "composer.dictation",
+        matchCommand: (candidate) =>
+          candidate === "composer.dictation" ||
+          (candidate === "composer.dictationCapture" && Boolean(speech.startWithCapture)),
         readContext: () => ({
           terminalFocus: getTerminalFocusOwner() !== null,
           terminalOpen,
@@ -164,7 +167,7 @@ export function useDictationShortcut(input: ShortcutInput) {
           ...(previewFocus ? { editableFocus: true } : {}),
         }),
       });
-      if (command !== "composer.dictation") return;
+      if (command !== "composer.dictation" && command !== "composer.dictationCapture") return;
       const canStart = speech.state.phase === "idle" || speech.state.phase === "error";
       if (canStart && (!speech.available || disabled)) return;
       event.preventDefault();
@@ -177,13 +180,17 @@ export function useDictationShortcut(input: ShortcutInput) {
         void speech.stop();
         return;
       }
+      const starting =
+        command === "composer.dictationCapture" && speech.startWithCapture
+          ? speech.startWithCapture()
+          : speech.start();
       pressed.current = {
         generation: generation.current,
         code: event.code || event.key,
         modifiers: ["Alt", "Control", "Meta", "Shift"].filter((key) => event.getModifierState(key)),
         startedAt: performance.now(),
         mode,
-        starting: speech.start(),
+        starting,
       };
     };
     const onBlur = () => finish(null);

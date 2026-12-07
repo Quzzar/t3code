@@ -105,9 +105,6 @@ function RecordingStatus(props: {
           preparing ? "bg-muted-foreground/40" : "bg-destructive",
         )}
       />
-      {props.capturingScreen ? (
-        <CameraViewfinderIcon className="size-3.5 shrink-0 text-destructive" />
-      ) : null}
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
         {formatElapsed(preparing ? 0 : elapsedSeconds)}
         {props.recordingLimitSeconds !== undefined
@@ -142,6 +139,7 @@ function ShortcutTooltip(props: {
 export function ComposerSpeechButton(props: {
   state: VoiceInputState;
   shortcutLabel?: string | null;
+  captureShortcutLabel?: string | null;
   disabled?: boolean;
   /** Compact matches the `xs` buttons beside text-field editors. */
   size?: "default" | "compact";
@@ -172,7 +170,7 @@ export function ComposerSpeechButton(props: {
         </Button>
       </ShortcutTooltip>
       {props.onStartWithCapture ? (
-        <ShortcutTooltip label={captureLabel}>
+        <ShortcutTooltip label={captureLabel} shortcut={props.captureShortcutLabel}>
           <Button
             type="button"
             size={props.size === "compact" ? "icon-xs" : "icon-sm"}

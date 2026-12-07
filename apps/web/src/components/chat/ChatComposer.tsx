@@ -2279,12 +2279,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
-    speech: speechInput,
+    speech: {
+      ...speechInput,
+      startWithCapture: voiceScreenCaptureSupported ? startVoiceWithCapture : undefined,
+    },
     disabled: dictationDisabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
   });
+  const dictationCaptureShortcutLabel = shortcutLabelForCommand(
+    keybindings,
+    "composer.dictationCapture",
+    { context: { terminalFocus: false, terminalOpen } },
+  );
 
   const resolveActiveComposerTrigger = (): {
     snapshot: { value: string; cursor: number; expandedCursor: number };
@@ -4778,6 +4786,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         <ComposerSpeechButton
                           state={speechInput.state}
                           shortcutLabel={dictationShortcutLabel}
+                          captureShortcutLabel={dictationCaptureShortcutLabel}
                           disabled={dictationDisabled}
                           onStart={() => void speechInput.start()}
                           onStartWithCapture={
