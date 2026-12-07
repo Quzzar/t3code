@@ -546,6 +546,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
+  const [screenCaptureExpanded, setScreenCaptureExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
   const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
@@ -593,7 +594,22 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const chippedAttachmentIds = new Set(
     attachmentReferences.map((reference) => reference.attachmentId),
   );
-  const regularImages = userImages.filter((image) => !isAnnotationScreenshot(image));
+  const allRegularImages = userImages.filter((image) => !isAnnotationScreenshot(image));
+  const isScreenCaptureFrame = (image: { readonly name?: string | undefined }) =>
+    typeof image.name === "string" && /^screen-capture-\d+m\d+s\.jpg$/i.test(image.name);
+  const screenCaptureImages = allRegularImages.filter(isScreenCaptureFrame);
+  const regularImages = allRegularImages.filter((image) => !isScreenCaptureFrame(image));
+  const formatCapturePillRange = () => {
+    const parseTs = (name?: string) => {
+      const match = name?.match(/^screen-capture-(\d+)m(\d+)s\.jpg$/i);
+      if (!match) return null;
+      return `${Number(match[1])}:${match[2]}`;
+    };
+    const first = parseTs(screenCaptureImages[0]?.name);
+    const last = parseTs(screenCaptureImages[screenCaptureImages.length - 1]?.name);
+    if (!first) return "";
+    return last && last !== first ? ` (${first}–${last})` : ` (${first})`;
+  };
   const unchippedFiles = otherUserFiles.filter((file) => !chippedAttachmentIds.has(file.id));
   // Images or videos sent without words show as media, not as a bubble around them.
   const mediaOnly =
@@ -609,7 +625,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     !folded &&
     userMessage.attribution !== "guest" &&
     !mediaOnly &&
-    regularImages.length + userVideos.length > 0;
+    regularImages.length + userVideos.length + screenCaptureImages.length > 0;
   const standaloneMedia = mediaOnly || mediaAboveText;
   // A lone image keeps its own shape; a 4:3 crop hides most of a wide screenshot.
   const loneImage = standaloneMedia && userVideos.length === 0 && regularImages.length === 1;
@@ -782,31 +798,87 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     );
   };
 
+  const screenCaptureBlock =
+    screenCaptureImages.length > 0 ? (
+      <div className="flex flex-col items-end gap-1.5">
+        <button
+          type="button"
+          onClick={() => setScreenCaptureExpanded((current) => !current)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-muted/50 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <span aria-hidden className="size-1.5 rounded-full bg-destructive/80" />
+          <span>
+            Screen capture · {screenCaptureImages.length}{" "}
+            {screenCaptureImages.length === 1 ? "frame" : "frames"}
+            {formatCapturePillRange()}
+          </span>
+          <span aria-hidden className="text-[10px] opacity-70">
+            {screenCaptureExpanded ? "▲" : "▼"}
+          </span>
+        </button>
+        {screenCaptureExpanded ? (
+          <div className="grid w-80 max-w-full grid-cols-2 gap-1.5 rounded-xl border border-border/70 bg-muted/30 p-1.5">
+            {screenCaptureImages.map((image) => (
+              <div key={image.id} className="overflow-hidden rounded-lg bg-background/70">
+                {image.previewUrl ? (
+                  <button
+                    type="button"
+                    className="block h-24 w-full cursor-zoom-in overflow-hidden"
+                    onClick={() => {
+                      const preview = buildExpandedImagePreview(
+                        screenCaptureImages,
+                        image.id,
+                        copySnapshot,
+                      );
+                      if (preview) ctx.onExpandImage(preview);
+                    }}
+                  >
+                    <img
+                      src={image.previewUrl}
+                      alt={image.name}
+                      className="h-full w-full object-cover"
+                    />
+                  </button>
+                ) : (
+                  <div className="flex h-24 items-center justify-center text-xs text-muted-foreground">
+                    {image.name}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+
   const mediaBlock =
-    regularImages.length > 0 || userVideos.length > 0 ? (
-      <div
-        className={cn(
-          "grid",
-          !standaloneMedia
-            ? "mb-2 max-w-[210px] grid-cols-2 gap-2"
-            : loneImage
-              ? "max-w-full"
-              : collage
-                ? cn(
-                    MEDIA_EDGE_CLASS_NAME,
-                    "w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
-                    mediaCornerClassName,
-                    regularImages.length === 2
-                      ? "auto-rows-[12rem] grid-cols-2"
-                      : regularImages.length === 3
-                        ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
-                        : "auto-rows-[6rem] grid-cols-2",
-                  )
-                : regularImages.length + userVideos.length === 1
-                  ? "w-80 max-w-full"
-                  : "w-80 max-w-full grid-cols-2 gap-2",
-        )}
-      >
+    regularImages.length > 0 || userVideos.length > 0 || screenCaptureBlock !== null ? (
+      <div className="flex flex-col items-end gap-1.5">
+        {screenCaptureBlock}
+        {regularImages.length > 0 || userVideos.length > 0 ? (
+          <div
+            className={cn(
+              "grid",
+              !standaloneMedia
+                ? "mb-2 max-w-[210px] grid-cols-2 gap-2"
+                : loneImage
+                  ? "max-w-full"
+                  : collage
+                    ? cn(
+                        MEDIA_EDGE_CLASS_NAME,
+                        "w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
+                        mediaCornerClassName,
+                        regularImages.length === 2
+                          ? "auto-rows-[12rem] grid-cols-2"
+                          : regularImages.length === 3
+                            ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
+                            : "auto-rows-[6rem] grid-cols-2",
+                      )
+                    : regularImages.length + userVideos.length === 1
+                      ? "w-80 max-w-full"
+                      : "w-80 max-w-full grid-cols-2 gap-2",
+            )}
+          >
         {regularImages.map((image, index) => (
           <div
             key={image.id}
@@ -897,6 +969,8 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             }
           />
         ))}
+          </div>
+        ) : null}
       </div>
     ) : null;
 

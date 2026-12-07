@@ -169,6 +169,7 @@ import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
 import {
+  alignTranscriptWithKeyframes,
   isVoiceScreenCaptureSupported,
   VoiceScreenCaptureSession,
   type VoiceScreenCaptureResult,
@@ -2181,8 +2182,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     commitDraft: (text, selection) => {
       const commitWithCapture = (capture: VoiceScreenCaptureResult | null) => {
         const finalText =
-          capture && capture.summaryNote && !text.includes(capture.summaryNote)
-            ? `${text}${text.endsWith("\n") ? "\n" : "\n\n"}${capture.summaryNote}`
+          capture && capture.files.length > 0 && !text.includes(capture.summaryNote)
+            ? alignTranscriptWithKeyframes(text, capture)
             : text;
         const snapshot = readComposerSnapshot();
         const applied = applyPromptReplacement(0, snapshot.value.length, finalText, {
@@ -2247,6 +2248,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       discardVoiceScreenCapture();
     }
   }, [speechInput.state.phase, stopVoiceScreenCapture, discardVoiceScreenCapture]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks live transcript timestamps and triggers immediate keyframes on spoken visual cues
+  useEffect(() => {
+    const session = voiceScreenCaptureSessionRef.current;
+    if (!session || speechInput.state.phase !== "recording" || !speechInput.preview) return;
+    const combined = `${speechInput.preview.committed} ${speechInput.preview.tentative}`.trim();
+    if (combined) session.recordTranscriptPreview(combined);
+  }, [speechInput.state.phase, speechInput.preview]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures screen capture streams are released if the composer unmounts mid-recording
   useEffect(() => () => discardVoiceScreenCapture(), [discardVoiceScreenCapture]);
