@@ -167,6 +167,7 @@ import {
 import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
 import {
   alignTranscriptWithKeyframes,

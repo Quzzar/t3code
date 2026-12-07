@@ -830,7 +830,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                         image.id,
                         copySnapshot,
                       );
-                      if (preview) ctx.onExpandImage(preview);
+                      if (preview) ctx.onImageExpand(preview);
                     }}
                   >
                     <img
