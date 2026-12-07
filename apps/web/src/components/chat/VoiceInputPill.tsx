@@ -3,21 +3,18 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 
 const WAVEFORM_BAR_COUNT = 24;
-const WAVEFORM_RENDER_COUNT = WAVEFORM_BAR_COUNT + 1;
-const WAVEFORM_BAR_IDS = Array.from({ length: WAVEFORM_RENDER_COUNT }, (_, index) => String(index));
+const WAVEFORM_BAR_IDS = Array.from({ length: WAVEFORM_BAR_COUNT }, (_, index) => String(index));
 const WAVEFORM_REST_SCALE = 0.2;
-const WAVEFORM_STEP_PX = 4; // 2px bar (w-0.5) + 2px gap (gap-0.5)
-const WAVEFORM_STEP_MS = 85;
+const WAVEFORM_STEP_MS = 180;
 
 export const VoiceWaveform = memo(function VoiceWaveform(props: { level: number }) {
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const trackRef = useRef<HTMLDivElement | null>(null);
   const barsRef = useRef<Array<HTMLSpanElement | null>>([]);
-  const levelsRef = useRef(Array<number>(WAVEFORM_RENDER_COUNT).fill(0));
+  const levelsRef = useRef(Array<number>(WAVEFORM_BAR_COUNT).fill(0));
   const latestLevelRef = useRef(props.level);
   latestLevelRef.current = props.level;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- continuously scrolls waveform bars leftward so live recording stays visibly active even during silence
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances waveform bars leftward at a calm steady cadence so live recording stays visibly active without jitter
   useEffect(() => {
     const applyBars = () => {
       const levels = levelsRef.current;
@@ -30,7 +27,6 @@ export const VoiceWaveform = memo(function VoiceWaveform(props: { level: number 
     };
 
     if (prefersReducedMotion) {
-      if (trackRef.current) trackRef.current.style.transform = "translate3d(0, 0, 0)";
       const levels = levelsRef.current;
       levels.copyWithin(0, 1);
       levels[levels.length - 1] = latestLevelRef.current;
@@ -38,58 +34,38 @@ export const VoiceWaveform = memo(function VoiceWaveform(props: { level: number 
       return;
     }
 
-    let rafId = 0;
-    let lastStepAt = performance.now();
     let tick = 0;
-
-    const frame = (now: number) => {
-      let elapsed = now - lastStepAt;
-      if (elapsed >= WAVEFORM_STEP_MS) {
-        const steps = Math.min(4, Math.floor(elapsed / WAVEFORM_STEP_MS));
-        const levels = levelsRef.current;
-        for (let i = 0; i < steps; i++) {
-          tick += 1;
-          levels.copyWithin(0, 1);
-          const raw = latestLevelRef.current;
-          // Subtle traveling baseline ripple during silence so leftward motion is always visible.
-          const idleRipple = 0.14 + 0.09 * (0.5 + 0.5 * Math.sin(tick * 0.75));
-          levels[levels.length - 1] = raw > 0.03 ? raw : idleRipple;
-        }
-        applyBars();
-        lastStepAt += steps * WAVEFORM_STEP_MS;
-        elapsed = Math.max(0, now - lastStepAt);
-      }
-      const progress = Math.min(1, elapsed / WAVEFORM_STEP_MS);
-      if (trackRef.current) {
-        trackRef.current.style.transform = `translate3d(${-progress * WAVEFORM_STEP_PX}px, 0, 0)`;
-      }
-      rafId = window.requestAnimationFrame(frame);
+    const step = () => {
+      tick += 1;
+      const levels = levelsRef.current;
+      levels.copyWithin(0, 1);
+      const raw = latestLevelRef.current;
+      // Gentle slow drift during silence so recording stays subtly alive without being distracting.
+      const idleWave = 0.17 + 0.06 * (0.5 + 0.5 * Math.sin(tick * 0.5));
+      levels[levels.length - 1] = raw > 0.04 ? raw : idleWave;
+      applyBars();
     };
 
     applyBars();
-    rafId = window.requestAnimationFrame(frame);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-    };
+    const timer = window.setInterval(step, WAVEFORM_STEP_MS);
+    return () => window.clearInterval(timer);
   }, [prefersReducedMotion]);
 
   return (
-    <div aria-hidden className="flex h-4 min-w-0 flex-1 items-center justify-end overflow-hidden">
-      <div
-        ref={trackRef}
-        className="flex h-full items-center gap-0.5 will-change-transform"
-      >
-        {WAVEFORM_BAR_IDS.map((id, index) => (
-          <span
-            key={id}
-            ref={(bar) => {
-              barsRef.current[index] = bar;
-            }}
-            className="h-full w-0.5 shrink-0 origin-center rounded-full bg-foreground opacity-35"
-            style={{ transform: `scaleY(${prefersReducedMotion ? 0.4 : WAVEFORM_REST_SCALE})` }}
-          />
-        ))}
-      </div>
+    <div
+      aria-hidden
+      className="flex h-4 min-w-0 flex-1 items-center justify-end gap-0.5 overflow-hidden"
+    >
+      {WAVEFORM_BAR_IDS.map((id, index) => (
+        <span
+          key={id}
+          ref={(bar) => {
+            barsRef.current[index] = bar;
+          }}
+          className="h-full w-0.5 shrink-0 origin-center rounded-full bg-foreground opacity-35 transition-[transform,opacity] duration-200 ease-out motion-reduce:transition-none"
+          style={{ transform: `scaleY(${prefersReducedMotion ? 0.4 : WAVEFORM_REST_SCALE})` }}
+        />
+      ))}
     </div>
   );
 });
