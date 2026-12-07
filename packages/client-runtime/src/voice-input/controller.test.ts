@@ -108,6 +108,38 @@ describe("environment voice input", () => {
     expect(harness.deleted).toEqual(["file:///voice.m4a"]);
   });
 
+  it("preserves audio when streaming transcription fails and retries via batch transcribe", async () => {
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockResolvedValueOnce("recovered from stream failure");
+    const harness = createHarness({
+      retryFailedRecording: true,
+      getTranscriber: () => ({
+        prepare: async () => ({
+          locale: "en-US",
+          transcribe,
+          streaming: {
+            finish: async () => {
+              throw new Error("stream failed");
+            },
+          },
+        }),
+      }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.controller.currentState.phase).toBe("error");
+    expect(harness.controller.currentState.errorCode).toBe("transcription-failed");
+    expect(harness.deleted).toEqual([]);
+
+    await harness.controller.start();
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(transcribe.mock.calls[0]?.[0]).toBe("file:///voice.m4a");
+    expect(harness.recorder.record).toHaveBeenCalledOnce();
+    expect(harness.commits[0]?.text).toBe("hello recovered from stream failure");
+    expect(harness.deleted).toEqual(["file:///voice.m4a"]);
+  });
+
   it("deletes retained failed audio when the user cancels instead of retrying", async () => {
     const harness = createHarness({
       retryFailedRecording: true,

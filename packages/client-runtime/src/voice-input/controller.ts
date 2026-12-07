@@ -12,7 +12,7 @@ import type { M } from "gt-i18n";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
-export const VOICE_RECORDING_LIMIT_SECONDS = 5 * 60;
+export const VOICE_RECORDING_LIMIT_SECONDS = 10 * 60;
 
 export const MICROPHONE_PERMISSION_ERROR = msg(
   "Microphone access is required for voice input. Allow access in your browser or system settings and try again.",
@@ -622,16 +622,24 @@ export class VoiceInputController {
             this.dependencies.retryFailedRecording &&
             errorCode(error) !== "preparation-failed" &&
             !this.liveTranscription &&
-            !transcription.streaming &&
             recordingUri
           ) {
             this.retryRecording = {
               uri: recordingUri,
               ownerKey: capturedDraft.ownerKey,
-              transcription,
+              transcription: {
+                locale: transcription.locale,
+                transcribe: transcription.transcribe,
+              },
             };
           }
-          this.setFailure(transcriptionFailure(error, this.resolve), "retry");
+          const failure = transcriptionFailure(error, this.resolve);
+          this.setFailure(
+            this.retryRecording && !failure.code
+              ? { ...failure, code: "transcription-failed" }
+              : failure,
+            "retry",
+          );
         }
         return;
       }

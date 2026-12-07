@@ -168,6 +168,11 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
+import {
+  isVoiceScreenCaptureSupported,
+  VoiceScreenCaptureSession,
+  type VoiceScreenCaptureResult,
+} from "../../speech/voiceScreenCapture";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
@@ -2106,6 +2111,34 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+  const [voiceScreenCaptureActive, setVoiceScreenCaptureActive] = useState(false);
+  const voiceScreenCaptureSessionRef = useRef<VoiceScreenCaptureSession | null>(null);
+  const pendingScreenCaptureResultRef = useRef<VoiceScreenCaptureResult | null>(null);
+  const pendingScreenCaptureStopRef = useRef<Promise<VoiceScreenCaptureResult> | null>(null);
+  const addComposerAttachmentsRef = useRef<((files: File[]) => Promise<boolean>) | null>(null);
+  const voiceScreenCaptureSupported = isVoiceScreenCaptureSupported();
+
+  const stopVoiceScreenCapture = useStableCallback(() => {
+    const active = voiceScreenCaptureSessionRef.current;
+    if (!active) return pendingScreenCaptureStopRef.current;
+    voiceScreenCaptureSessionRef.current = null;
+    setVoiceScreenCaptureActive(false);
+    const stopping = active.stop().then((result) => {
+      pendingScreenCaptureResultRef.current = result.files.length > 0 ? result : null;
+      return result;
+    });
+    pendingScreenCaptureStopRef.current = stopping;
+    return stopping;
+  });
+
+  const discardVoiceScreenCapture = useStableCallback(() => {
+    voiceScreenCaptureSessionRef.current?.discard();
+    voiceScreenCaptureSessionRef.current = null;
+    pendingScreenCaptureResultRef.current = null;
+    pendingScreenCaptureStopRef.current = null;
+    setVoiceScreenCaptureActive(false);
+  });
+
   const speechInput = useEnvironmentSpeechInput({
     environmentId,
     projectId: activeProjectId,
@@ -2146,17 +2179,77 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       };
     },
     commitDraft: (text, selection) => {
-      const snapshot = readComposerSnapshot();
-      const applied = applyPromptReplacement(0, snapshot.value.length, text, {
-        expectedText: snapshot.value,
-        focusEditorAfterReplace: false,
-      });
-      if (!applied) return;
-      const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);
-      setComposerCursor(cursor);
-      window.requestAnimationFrame(() => composerEditorRef.current?.focusAt(cursor));
+      const commitWithCapture = (capture: VoiceScreenCaptureResult | null) => {
+        const finalText =
+          capture && capture.summaryNote && !text.includes(capture.summaryNote)
+            ? `${text}${text.endsWith("\n") ? "\n" : "\n\n"}${capture.summaryNote}`
+            : text;
+        const snapshot = readComposerSnapshot();
+        const applied = applyPromptReplacement(0, snapshot.value.length, finalText, {
+          expectedText: snapshot.value,
+          focusEditorAfterReplace: false,
+        });
+        if (!applied) return;
+        const cursor = collapseExpandedComposerCursor(
+          finalText,
+          selection.start + (finalText.length - text.length),
+          isLiteralPendingAnswer,
+        );
+        setComposerCursor(cursor);
+        window.requestAnimationFrame(() => composerEditorRef.current?.focusAt(cursor));
+        if (capture && capture.files.length > 0) {
+          pendingScreenCaptureResultRef.current = null;
+          pendingScreenCaptureStopRef.current = null;
+          void addComposerAttachmentsRef.current?.(capture.files);
+        }
+      };
+
+      const ready = pendingScreenCaptureResultRef.current;
+      if (ready) {
+        commitWithCapture(ready);
+        return;
+      }
+      const inflight = pendingScreenCaptureStopRef.current ?? stopVoiceScreenCapture();
+      if (inflight) {
+        void inflight.then((result) =>
+          commitWithCapture(result.files.length > 0 ? result : null),
+        );
+        return;
+      }
+      commitWithCapture(null);
     },
   });
+
+  const startVoiceWithCapture = useStableCallback(async () => {
+    if (dictationDisabled) return;
+    discardVoiceScreenCapture();
+    const session = new VoiceScreenCaptureSession();
+    voiceScreenCaptureSessionRef.current = session;
+    setVoiceScreenCaptureActive(true);
+    const started = await session.start();
+    if (!started) {
+      discardVoiceScreenCapture();
+      return;
+    }
+    await speechInput.start();
+  });
+
+  const cancelVoiceInput = useStableCallback(() => {
+    discardVoiceScreenCapture();
+    speechInput.cancel();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops screen capture as soon as voice recording enters transcription, and cleans up on idle/unmount
+  useEffect(() => {
+    if (speechInput.state.phase === "transcribing") {
+      void stopVoiceScreenCapture();
+    } else if (speechInput.state.phase === "idle" && voiceScreenCaptureSessionRef.current) {
+      discardVoiceScreenCapture();
+    }
+  }, [speechInput.state.phase, stopVoiceScreenCapture, discardVoiceScreenCapture]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures screen capture streams are released if the composer unmounts mid-recording
+  useEffect(() => () => discardVoiceScreenCapture(), [discardVoiceScreenCapture]);
   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
   // A compact footer gives the dictation capsule the whole row beside the send button.
   const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
@@ -3331,6 +3424,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       createLocalFileFallbackPathResolver,
       insertLocalFileFallbackPaths: insertLocalFileFallbackPathsStable,
     });
+
+  addComposerAttachmentsRef.current = addComposerAttachments;
 
   const addComposerAttachmentsAndFocus = (files: File[]) => {
     const draftKey = attachmentTargetKeyRef.current;
@@ -4669,11 +4764,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           finishShortcutLabel={dictationShortcutLabel}
                           cancelShortcutLabel="Esc"
                           level={speechInput.level}
+                          capturingScreen={voiceScreenCaptureActive}
                           recordingStartedAt={speechInput.recordingStartedAt}
                           disabled={dictationDisabled}
                           onStart={() => void speechInput.start()}
-                          onStop={() => void speechInput.stop()}
-                          onCancel={() => speechInput.cancel()}
+                          onStop={() => {
+                            void stopVoiceScreenCapture();
+                            void speechInput.stop();
+                          }}
+                          onCancel={cancelVoiceInput}
                           onSkipPostProcessing={() => speechInput.skipPostProcessing()}
                         />
                         <ComposerSpeechButton
@@ -4681,6 +4780,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           shortcutLabel={dictationShortcutLabel}
                           disabled={dictationDisabled}
                           onStart={() => void speechInput.start()}
+                          onStartWithCapture={
+                            voiceScreenCaptureSupported
+                              ? () => void startVoiceWithCapture()
+                              : undefined
+                          }
                         />
                       </>
                     ) : null}
