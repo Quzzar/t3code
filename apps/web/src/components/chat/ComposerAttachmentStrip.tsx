@@ -197,21 +197,56 @@ export function ComposerAttachmentMediaRow({
   const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   const pendingSnapShotIdSet = new Set(pendingSnapShotIds);
   const nonPersistedImageIdSet = new Set(nonPersistedImageIds);
+  const isScreenCaptureName = (name?: string) =>
+    typeof name === "string" && /^screen-capture-\d+m\d+s\.jpg$/i.test(name);
+  const screenCaptureDraftImages = expandedImages.filter((image) =>
+    isScreenCaptureName(image.name),
+  );
+  const screenCapturePreparingImages = preparingImages.filter((image) =>
+    isScreenCaptureName(image.name),
+  );
+  const visibleExpandedImages = expandedImages.filter((image) => !isScreenCaptureName(image.name));
+  const visiblePreparingImages = preparingImages.filter(
+    (image) => !isScreenCaptureName(image.name),
+  );
+  const totalScreenCaptureCount =
+    screenCaptureDraftImages.length + screenCapturePreparingImages.length;
   return (
     <div
       className={cn(
         "mb-3 flex max-w-full gap-2",
         pendingSnapShotIds.length > 0 ||
-          expandedImages.some((image) => image.source?.kind === "snap-shot")
+          visibleExpandedImages.some((image) => image.source?.kind === "snap-shot")
           ? "snap-x snap-proximity overflow-x-auto overscroll-x-contain pb-1 scrollbar-thumb-foreground/18 scrollbar-track-transparent [scrollbar-width:thin] [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:border-3 [&::-webkit-scrollbar-thumb]:border-transparent [&::-webkit-scrollbar-thumb]:bg-foreground/18 [&::-webkit-scrollbar-thumb]:bg-clip-content [&::-webkit-scrollbar-thumb:hover]:bg-foreground/28 [&::-webkit-scrollbar-track]:mx-1 [&::-webkit-scrollbar-track]:bg-transparent"
           : "flex-wrap",
       )}
     >
+      {totalScreenCaptureCount > 0 ? (
+        <div className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border/80 bg-muted/50 px-2.5 text-xs font-medium text-muted-foreground">
+          <span aria-hidden className="size-1.5 rounded-full bg-destructive/80" />
+          <span>
+            Screen capture · {totalScreenCaptureCount}{" "}
+            {totalScreenCaptureCount === 1 ? "frame" : "frames"}
+          </span>
+          {screenCaptureDraftImages.length > 0 ? (
+            <button
+              type="button"
+              aria-label="Remove screen capture"
+              onClick={() => {
+                for (const image of screenCaptureDraftImages) onRemoveImage(image.id);
+              }}
+              className="ms-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <XIcon className="size-3" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {/* A preparing image renders through the same tile, keyed by the id its compressed image
           takes, so the thumbnail element survives the swap. */}
       {[
-        ...expandedImages.map((image) => ({ image, ready: image })),
-        ...preparingImages.map((image) => ({ image, ready: null })),
+        ...visibleExpandedImages.map((image) => ({ image, ready: image })),
+        ...visiblePreparingImages.map((image) => ({ image, ready: null })),
       ]
         .map(({ image, ready }) => {
           const upload =
