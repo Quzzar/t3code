@@ -1116,9 +1116,19 @@ export type DesktopAppleSpeechResult = typeof DesktopAppleSpeechResultSchema.Typ
 
 export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   locale: Schema.String.check(Schema.isMaxLength(64)),
-  // 16 kHz mono Float32 PCM, at most five minutes.
+  // 16 kHz mono Float32 PCM, at most ten minutes.
   pcm: Schema.Uint8Array,
 });
+
+export const DesktopVoiceScreenFrameSchema = Schema.Struct({
+  jpegBase64: Schema.String,
+  width: Schema.Number,
+  height: Schema.Number,
+  cursorX: Schema.NullOr(Schema.Number),
+  cursorY: Schema.NullOr(Schema.Number),
+  displayId: Schema.String,
+});
+export type DesktopVoiceScreenFrame = typeof DesktopVoiceScreenFrameSchema.Type;
 
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
@@ -1268,6 +1278,8 @@ export interface DesktopBridge {
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
   };
+  /** Captures a single JPEG frame of the display under the cursor for voice + screen capture. */
+  captureVoiceScreenFrame?: () => Promise<DesktopVoiceScreenFrame | null>;
 }
 
 /** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */
